@@ -1,0 +1,79 @@
+---
+- name: Установка Docker и запуск скрипта
+  hosts: all
+  become: true
+  
+  vars:
+    # Переменные для роли geerlingguy.docker
+    docker_users: ["{{ ansible_user | default(lookup('env', 'USER')) }}"]
+    docker_install_compose: false
+    
+    image_name: "http_requests"
+    container_name: "http_requests_build"
+
+  roles:
+    # Роль упростит установку Docker, добавит пользователя в группу docker  
+    - role: geerlingguy.docker
+
+  tasks:
+
+    - name: Установить зависимости 
+      apt:
+        name: 
+          - python3-docker
+          - python3-pip
+        state: present
+        update_cache: yes 
+
+    - name: Создать папку для сборки
+      file:
+        path: "/tmp/requests_build"
+        state: directory
+        mode: '0755'
+
+    - name: Копировать файлы проекта на хост
+      copy:
+        src: "../part_2/" 
+        dest: "/tmp/requests_build/"
+
+    - name: Проверить, что пользователь в группе docker
+      command: id -nG {{ ansible_user | default(lookup('env', 'USER')) }}
+      register: user_groups
+      changed_when: false
+
+    - name: Показать группы пользователя
+      debug:
+        msg: "Пользователь состоит в группах: {{ user_groups.stdout }}"
+
+    - name: Собрать Docker image
+      community.docker.docker_image:
+        name: "{{ image_name }}"
+        build:
+          path: "/tmp/requests_build"
+        source: build
+        state: present
+
+    - name: Запустить проверочный контейнер
+      community.docker.docker_container:
+        name: "{{ container_name }}"
+        image: "{{ image_name }}"
+        state: started
+        detach: false # Ждем завершения, чтобы получить результат
+      register: container_info
+
+    - name: Проверка успешности выполнения
+      assert:
+        that:
+          - "container_info.container.State.ExitCode == 0"
+        fail_msg: "Скрипт завершился с ошибкой"
+        success_msg: "Скрипт выполнен успешно"
+
+    - name: Вывод логов через Ansible
+      debug:
+        msg: "{{ container_info.container.Output.split('\n') }}"
+
+    # Опционально удаление контейнера после проверки, чтобы не мешал при перезапуске
+    - name: Удалить временный контейнер
+      community.docker.docker_container:
+        name: "{{ container_name }}"
+        state: absent
